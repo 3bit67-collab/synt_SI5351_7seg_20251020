@@ -1,0 +1,499 @@
+//#define ENCODER_DO_NOT_USE_INTERRUPTS
+// AtmelNano -synth generator + dispMAX7219 + encoder 20200317 - 20250914 PLL Miro. () 20/10/2025
+// pridane Bands, text menu na Disp, upravy.   
+#include <Encoder.h>
+#include <Wire.h>
+#include <Arduino.h>
+#include <RWE_si5351.h>
+//#include <LedPrint.h>
+#include "LedControl.h"
+#include <EEPROMex.h>
+
+// v1.14
+const long verzia=115;
+/*
+ pin 12 is connected to the DataIn 
+ pin 11 is connected to the CLK 
+ pin 10 is connected to LOAD 
+ We have only a single MAX72XX.
+/////
+*/
+LedControl lc=LedControl(12,13,11,1);
+const boolean initEn=0;
+const int button1 = 6;
+const int button2 = 7;
+
+const byte superKrokMax=30; 
+const long bands[] = {1000000, 3750000, 7100000, 10000000, 14100000, 21350000, 27555000, 100000000, 145650000};
+const byte bandIdxMax=8; // 0-8 = {9}
+#define timemSeconds 1 //milisecunda
+//Konstanty 
+
+int timeX = 2000; 
+byte superkrok =7, superkrokOrg=7;// tunning speed krok 
+byte raster=0; //pocitadlo preladeny krokov enkodera kym inkremetuje freqx +1. (posuperkrok)  
+byte mode =4;
+byte maxmenu =3;// 0,1,2,
+int buttonState = 0;
+byte menu = 0, bandIdx=2;
+//display digits 
+byte firstnum=0;
+byte secondnum=0;
+byte thirdnum=0;
+byte fournum=0;
+byte fivenum=0;
+byte sixnum=0;
+byte sevennum=0;
+byte eightnum=0;
+
+Si5351 si5351;
+Encoder myEnc(2, 3);
+//2 - zlta, 3 - cervena
+
+
+ long lastTrigger, xtimer2, menutimer = 0, resettimer=0, savetimer=0;
+ long now = millis();
+boolean change=false , nonZeroMenu=false, menuTimerActive=false;
+unsigned long  offset=0, rx=0;
+long stepx=1000; // nasobitel frekvencie 
+
+long freqx =3756000; // default frekvencia
+unsigned long lastButtonPress = 0;
+const unsigned long debounceDelay = 50;  // 50ms debounce
+
+struct config_t{ // pre int32 eeprom variables
+  int_fast32_t fx;
+}configuration;
+
+
+void setup() {
+  pinMode(button1, INPUT);
+  pinMode(button2, INPUT);
+  
+     //myLed.setIntensity(1);
+  Serial.begin(115200);
+  si5351.init(SI5351_CRYSTAL_LOAD_8PF, 0);
+  si5351.set_pll(SI5351_PLL_FIXED, SI5351_PLLA);
+  si5351.set_freq(100000000ULL, SI5351_PLL_FIXED, SI5351_CLK0);
+  si5351.set_freq(100000000ULL, SI5351_PLL_FIXED, SI5351_CLK1);
+  lc.shutdown(0,false);
+  /* Set the brightness to a medium values */
+  lc.setIntensity(0,1);
+  /* and clear the display */
+     
+  if (initEn==1){
+    // Inicializuj ram ak initEn =1 
+      while (!eeprom_is_ready());
+      EEPROM.writeLong(0,3756000);  
+  }
+  
+   // citaj poslednu frek            
+  freqx=EEPROM.readLong(0);
+  lc.clearDisplay(0);
+  send2disp(verzia); //verzia na display
+lc.setChar (0,1,'.',true); // Changes[/b]
+  Serial.print("v");
+  Serial.println(verzia);
+  //lc.setChar(0, 7, 'u', false);
+ lc.setRow(0,7,B00000000);
+ lc.setRow(0,6,B00000000);
+ lc.setRow(0,5,B00000000);
+ lc.setRow(0,4,B00000000);
+ lc.setRow(0,3,B00011100);
+ //lc.setRow(0,3,B00000000);
+ 
+    thirdnum  = verzia/100%10;
+    secondnum = verzia/10%10;
+    firstnum  = verzia%10;
+   lc.setDigit(0,2,thirdnum,true);
+    lc.setDigit(0,1,secondnum,false);
+    lc.setDigit(0,0,firstnum,false);
+ 
+  delay(1500);
+  send2disp(freqx);
+  /*  delay(2000);
+  lc.clearDisplay(0);
+  lc.setChar(0, 7, 'H', false);
+  delay(1000);
+  */
+  /*
+   //inicializuj 10 pozicii eeprom  vychodziu frekvenciu 3.773.000 hz
+   for (byte i=1; i<11; i++){
+        while (!eeprom_is_ready());
+        EEPROM.writeLong(i*4,3773000);       
+   }
+  */ 
+}
+
+
+void send2disp( long countnumber){ 
+ if(countnumber<100000000){   
+    eightnum = ((countnumber/10000000)%10);
+    sevennum = countnumber/1000000%10;
+    sixnum = countnumber/100000%10;
+    fivenum = countnumber/10000%10;
+    fournum = countnumber/1000%10;
+    thirdnum = countnumber/100%10;
+    secondnum = countnumber/10%10;
+    firstnum = countnumber%10;
+  }
+  else
+  {
+    eightnum = ((countnumber/100000000)%10);
+    sevennum = countnumber/10000000%10;
+    sixnum = countnumber/1000000%10;
+    fivenum = countnumber/100000%10;
+    fournum = countnumber/10000%10;
+    thirdnum = countnumber/1000%10;
+    secondnum = countnumber/100%10;
+    firstnum = countnumber/10%10;
+  }
+  
+ if(countnumber<100000000){
+    lc.setDigit(0,7,eightnum,false);
+    lc.setDigit(0,6,sevennum,true);
+    lc.setDigit(0,5,sixnum,false);
+    lc.setDigit(0,4,fivenum,false);  
+    lc.setDigit(0,3,fournum,true);
+    lc.setDigit(0,2,thirdnum,false);
+    lc.setDigit(0,1,secondnum,false);
+    lc.setDigit(0,0,firstnum,false);
+    }
+    else
+    {
+    lc.setDigit(0,7,eightnum,false);
+    lc.setDigit(0,6,sevennum,false);
+    lc.setDigit(0,5,sixnum,true);
+    lc.setDigit(0,4,fivenum,false);  
+    lc.setDigit(0,3,fournum,false);
+    lc.setDigit(0,2,thirdnum,true);
+    lc.setDigit(0,1,secondnum,false);
+    lc.setDigit(0,0,firstnum,false);    
+    if (stepx==1) {stepx=10;}  
+    }
+    //lc.clearDisplay(0);
+    send2PLL(freqx);
+}
+
+unsigned long position  = 1; //-999
+
+
+void send2PLL(long fqx){
+si5351.set_freq(fqx*100ULL, 0ULL, SI5351_CLK0);    //set frekvenciu do PLL
+//si5351.set_freq(freqxULL, 0ULL, SI5351_CLK1);    //set frekvenciu do PLL
+}
+
+void loop() {
+
+ //Serial.println(now); 
+   long newPos = myEnc.read();
+     
+   if (newPos != position) { // shift posun enkodera  
+    raster++;
+      if (menu==0){                       // #Ladenie FREKVENCIE. 
+         if (raster > superkrok) { //cakaj kym Raster naplni Superkrok 
+            if (newPos < position){ 
+                if (freqx - stepx >0){
+                 // Serial.print("f - : ");
+                  //long xxx=freqx-stepx ;
+                  //Serial.println(xxx);  
+                   
+                   freqx-=stepx;
+                   if  (freqx>250000000 ){
+                        freqx=1;
+                        stepx=1000000;
+                     }
+                } else
+                {
+                  if (stepx>10){
+                    //  stepx/=10;
+                  }
+                }
+            } else
+            {
+               if (freqx +stepx <250000000){               
+                   freqx+=stepx;
+               } else 
+               {
+                  if (stepx<1000000){
+                      stepx*=10;
+                  }
+               }  
+            }
+           raster=0;
+           position=newPos; 
+           send2disp(freqx); //  Freq. na display           
+         }   
+
+         now = millis();
+         // send freq to synth kazdych 10ms                   //set frekvenciu do PLL                          
+         if(now - lastTrigger > (timemSeconds*10)) {                
+            si5351.set_freq(freqx*100ULL, 0ULL, SI5351_CLK0);    
+            lastTrigger=now;    
+            change=true;
+            xtimer2=now;    
+
+            //DEBUG
+            if (raster == superkrok){
+            Serial.print("freq         : ");
+            Serial.println(freqx);  
+          /*  Serial.print("raster       : ");
+            Serial.println(raster);   
+            Serial.print("superkrok    : ");
+            Serial.println(superkrok); 
+           */ 
+                Serial.print("stepx        : ");
+            Serial.println(stepx); 
+            Serial.print("New Position : ");
+            Serial.println(newPos); 
+           Serial.println("===============");                                    
+          }//END DEBUG 
+         }
+      }
+
+      if (menu==1){                                   // nastav #krok 
+             if (raster > 30) {               
+                if (newPos > position){
+                   if (stepx >9){
+                       stepx/=10;
+                   }
+                }
+                else{
+                   if (stepx <10000000){
+                       stepx*=10;
+                   }
+                }
+               raster=0;   
+              // menutimer=millis();               
+            }            
+          
+      }
+      
+      if (menu==2){          // nastav Tuning speed
+            if (raster > superkrok) {
+               if (newPos < position){
+                   if (superkrok >1){superkrok--;}
+                } else
+                {
+                  if (superkrok <superKrokMax){superkrok++;}
+                }
+              raster=0; 
+              // menutimer=millis();                              
+            } 
+            superkrokOrg=superkrok;
+                              
+      }
+
+      
+      if (menu==3){                                   // Nastav Band
+            if (raster > superkrok) {
+               if (newPos < position){
+                  if (bandIdx >0){bandIdx --;}
+                } else
+                {
+                  if (bandIdx <bandIdxMax){bandIdx++;}
+                }
+            raster=0;  
+           
+            Serial.print("superkrok  :") ;
+            Serial.println(superkrok); 
+           //  menutimer=millis();     
+            }
+                         
+      }
+
+      position=newPos;  
+      menutimer=millis();
+      //reset to default menu after timeout          
+   } // > END # Encoder shift blok <
+       
+    now = millis();    
+   // IDLE TIME timer 1,5 sec =>  Menu = frekvencia  Encoder IDLE time
+   if (menuTimerActive==true){
+      Serial.println("menuTimerActive = true ");
+      if(now - menutimer > (timemSeconds*timeX)) {     
+         Serial.print("now : ");
+         Serial.println(now); 
+         Serial.print("timer : ");
+         Serial.println(menutimer); 
+         Serial.print("timeX : ");
+         Serial.println(timeX); 
+         Serial.print("time ms x : ");
+         Serial.println(timemSeconds); 
+         
+         Serial.print("now-timer = ");
+         Serial.println(now-menutimer); 
+
+
+         menutimer=millis(); 
+         menu=0;
+           lc.clearDisplay(0);
+            lc.setRow(0,5,B01000111);     // F
+            lc.setRow(0,4,B00000101);     // r
+            lc.setChar(0, 3, 'E', false); // E
+            lc.setRow(0,2,B01110011);     // q        
+            delay(500);
+            menuTimerActive=false;      
+         //rPos=(int)(freqx/1000);          
+         send2disp(freqx); //
+         timeX=2000; 
+         superkrok=superkrokOrg; 
+      }   
+   }
+
+
+
+                                    //Display hodnoty podla vybrateho menu 
+   switch (menu) {       // handle display in nochange state
+           case 0: 
+              send2disp(freqx);  // frekvencia
+              break;
+           case 1: 
+              send2disp(stepx); // krok
+              break;
+           case 2: 
+             send2disp(superkrok); // rychlost ladenia
+              break;
+           case 3: 
+            freqx=(bands[bandIdx]);
+             send2disp(freqx);   // bands ladenia
+             Serial.print("band         : ");
+             Serial.println(freqx);              
+              break;
+
+   }    
+
+   //Obsluz Tlacidla a timere
+                                                         //Button: ENTER
+   buttonState = digitalRead(button1);
+   if (buttonState == HIGH) {
+          menu=0;          
+          //now = millis();
+          resettimer=now; 
+          savetimer=now;
+          //send2disp(freqx);           
+         delay(100);
+         while (digitalRead(button1) == HIGH) {          
+           delay(10); // Do nothing, keep checking the button state
+           now = millis();
+
+            if(now - resettimer > (timemSeconds*6000)) {  //dlhy RESET drz 6 sekundy                                      
+               freqx=3750000; // default frekcencia
+               stepx=100; newPos=0; position=0;  
+                  lc.clearDisplay(0);         //Reset
+                  lc.setRow(0,4,B00000101);     // r
+                  lc.setChar(0, 3, 'E', false); // E
+                  lc.setChar(0, 2, '5', false); // S
+                  lc.setChar(0, 1, 'E', false); // E
+                  lc.setRow(0,0,B00001111);     // t  
+                 // EEPROM.writeLong(0,freqx);                       
+               delay(1000);
+               menutimer=now;
+            }else 
+            {
+               if(now - savetimer > (timemSeconds*3000)) {  // RESET hold 3 sekundy                      
+               EEPROM.writeLong(0,freqx);
+                   lc.clearDisplay(0);          //SAvE                
+                  lc.setChar(0, 7, '5', false); //S
+                  lc.setChar(0, 6, 'A', false); //A
+                   lc.setRow(0,5,B00011100);    //v
+                  lc.setChar(0, 4, 'E', false); //E
+                  savetimer=now; 
+                   delay(1000);
+                   menutimer=now;
+               } else
+                 {                                       // kratky Enter < 3s
+                   lc.clearDisplay(0);          //Enter
+                  lc.setChar(0, 6, 'E', false); // E
+                  lc.setRow(0,5,B00010101);     // n  
+                  lc.setRow(0,4,B00001111);     // t  
+                  lc.setChar(0, 3, 'E', false); // E
+                  lc.setRow(0,2,B00000101);     // r
+                     if (menu!=0){              
+                        menu=0;
+                     } 
+                  menuTimerActive=false;  
+                  superkrok=superkrokOrg;   
+                  timeX=2000;                   
+                 }   
+            } 
+         }
+            send2disp(freqx);                    
+          now = millis();                                               
+   } // END Enter Button     
+
+ //                                                        //Button: MENU
+   buttonState = digitalRead(button2); 
+   if (buttonState == HIGH) {
+      menuTimerActive=true; 
+      now = millis();
+       
+    if (millis() - lastButtonPress > debounceDelay){
+      menu++;            
+      if (menu==2){
+         //freqx=1;
+         timeX=2000;
+         nonZeroMenu=true;
+         lc.clearDisplay(0);
+         lc.setChar(0, 7, '5', false); //S
+         lc.setChar(0, 6, 'P', false); //P
+         lc.setChar(0, 5, 'E', false); //E
+         lc.setChar(0, 4, 'E', false); //E
+         lc.setChar(0, 3, 'd', false); //d
+         delay(1000);
+      menutimer= millis();    
+      }
+
+      if (menu==1){              // Display STEP  
+         timeX=2000;
+         nonZeroMenu=true;
+         lc.clearDisplay(0);
+         lc.setChar(0, 3, '5', false); // S
+          lc.setRow(0,2,B0001111);     // t
+         lc.setChar(0, 1, 'E', false); // E
+         lc.setChar(0, 0, 'P', false); // P
+         delay(1000);
+         menutimer= millis();   
+      }      
+      send2disp(menu*1000000);            
+            
+     if (menu==0){                  //Display FREQ  
+         if (nonZeroMenu==true){
+            lc.clearDisplay(0);
+             lc.setRow(0,5,B01000111);    // F
+             lc.setRow(0,4,B00000101);    // r
+            lc.setChar(0, 3, 'E', false); // E
+             lc.setRow(0,2,B01110011);    // q               
+            nonZeroMenu=false;
+            delay(1000);
+            send2disp(freqx); //
+         }
+      }   
+
+     if (menu==3){                  //Display BAnd  
+         if (nonZeroMenu==true){
+            superkrokOrg=superkrok;
+            lc.clearDisplay(0);
+            lc.setChar(0, 5, 'B', false); // B
+            lc.setChar(0, 4, 'A', false); // A
+             lc.setRow(0,3,B00010101);    // n
+            lc.setChar(0, 2, 'd', false); // d
+            nonZeroMenu=false;
+            delay(1000);
+            menutimer= millis();
+            freqx=bands[bandIdx]; 
+            send2disp(freqx);     
+            timeX=5000;  
+            superkrok=30;     
+         }
+      }   
+
+      //now = millis();
+      //menutimer= millis();  // reset menu timer
+      lastButtonPress = millis();
+    }    
+    if (menu > maxmenu) {menu=0;}  
+             
+   }  //End Button: MENU
+}  
+//konec
