@@ -10,8 +10,8 @@
 #include "LedControl.h"
 #include <EEPROMex.h>
 
-// v1.16
-const long verzia=116;
+// v1.17
+const long verzia=117;
 /*
  pin 12 is connected to the  DataIn 
  pin 11 is connected to the  CLK 
@@ -33,6 +33,13 @@ const byte attDataPin = 8; // DATA
 const byte attLePin   = 9; // LE (latch)
 const byte attenMax   = 63; // 63 * 0.5 dB = 31.5 dB
 
+// Si5351 output level: the chip has only 4 drive currents. Index 0 = strongest.
+const enum si5351_drive siDrive[] = {SI5351_DRIVE_8MA, SI5351_DRIVE_6MA, SI5351_DRIVE_4MA, SI5351_DRIVE_2MA};
+const byte siDriveMa[] = {8, 6, 4, 2}; // same order, for display
+const byte attenSiMax  = 3;
+// CLK1 constant level: 4 mA is the closest step to 70 % of the 8 mA amplitude (into 50 ohm)
+const enum si5351_drive clk1Drive = SI5351_DRIVE_4MA;
+
 const byte superKrokMax=30; 
 const long bands[] = {1000000, 3750000, 7100000, 10000000, 14100000, 21350000, 27555000, 100000000, 145650000, 200000000};
 const byte bandIdxMax=9; // 0-8 = {9}
@@ -43,10 +50,11 @@ int timeX = 1200; // mS waiting time for Go-Home Freq-on-Display
 byte superkrok =7, superkrokOrg=7;// tunning speed krok 
 byte raster=0; //pocitadlo preladeny krokov enkodera kym inkremetuje freqx +1. (posuperkrok)  
 byte mode =4;
-byte maxmenu =4;// 0=Freq,1=Step,2=Speed,3=Band,4=Atten
+byte maxmenu =5;// 0=Freq,1=Step,2=Speed,3=Band,4=Atten S (Si5351),5=Atten P (PE4302)
 int buttonState = 0;
 byte menu = 0, bandIdx=2;
-byte atten=0; // attenuation in 0.5 dB steps (0-63 = 0-31.5 dB)
+byte atten=0; // PE4302 attenuation in 0.5 dB steps (0-63 = 0-31.5 dB)
+byte attenSi=0; // Si5351 CLK0 level, index to siDrive[] (0 = 8 mA = max output)
 //display digits 
 byte firstnum=0;
 byte secondnum=0;
@@ -66,6 +74,9 @@ Encoder myEnc(2, 3);
 boolean change=false , nonZeroMenu=false, menuTimerActive=false;
 unsigned long  offset=0, rx=0;
 long stepx=1000; // nasobitel frekvencie 
+const int eeStepAddr=4; // EEPROM address of saved step (frequency is at 0-3)
+
+
 
 long freqx =3756000; // default frekvencia
 unsigned long lastButtonPress = 0;
@@ -92,6 +103,8 @@ void setup() {
   si5351.set_pll(SI5351_PLL_FIXED, SI5351_PLLA);
   si5351.set_freq(100000000ULL, SI5351_PLL_FIXED, SI5351_CLK0);
   si5351.set_freq(100000000ULL, SI5351_PLL_FIXED, SI5351_CLK1);
+  sendAttenSi(attenSi);                            // CLK0 regulated
+  si5351.drive_strength(SI5351_CLK1, clk1Drive);   // CLK1 constant
   lc.shutdown(0,false);
   /* Set the brightness to a medium values */
   lc.setIntensity(0,1);
@@ -101,10 +114,12 @@ void setup() {
     // Inicializuj ram ak initEn =1 
       while (!eeprom_is_ready());
       EEPROM.writeLong(0,3756000);  
+      EEPROM.writeLong(eeStepAddr,stepx);
   }
   
    // citaj poslednu frek            
   freqx=EEPROM.readLong(0);
+  loadStep();   // citaj posledny krok
   lc.clearDisplay(0);
   send2disp(verzia); //verzia na display
   lc.setChar (0,1,'.',true); // Changes[/b]
@@ -141,6 +156,14 @@ void setup() {
   */ 
 }
 
+
+// Restore saved step. Only 1, 10, ... 10000000 is valid; an empty or old EEPROM keeps the default.
+void loadStep(){
+  long saved = EEPROM.readLong(eeStepAddr);
+  for (long s=1; s<=10000000; s*=10) {
+    if (saved == s) {stepx = saved;}
+  }
+}
 
 void send2disp( long countnumber){ 
  if(countnumber<100000000){   
@@ -196,7 +219,13 @@ unsigned long position  = 1; //-999
 
 void send2PLL(long fqx){
 si5351.set_freq(fqx*100ULL, 0ULL, SI5351_CLK0);    //set frekvenciu do PLL
-//si5351.set_freq(freqxULL, 0ULL, SI5351_CLK1);    //set frekvenciu do PLL
+  // CLK1 follows CLK0 on its own PLL (PLLB). Written only when the frequency changes,
+  // because this runs on every loop pass and extra I2C traffic would slow the tuning.
+  static long lastClk1 = 0;
+  if (fqx != lastClk1) {
+    si5351.set_freq(fqx*100ULL, 0ULL, SI5351_CLK1);
+    lastClk1 = fqx;
+  }
 }
 
 // Send attenuation to PE4302, halfDb = 0-63 in 0.5 dB steps.
@@ -210,15 +239,33 @@ void sendAtten(byte halfDb){
   digitalWrite(attLePin, LOW);
 }
 
-// Show attenuation in dB, e.g. "A    31.5"
+// Set Si5351 CLK0 output level, idx = 0-3 (8, 6, 4, 2 mA)
+void sendAttenSi(byte idx){
+  if (idx > attenSiMax) {idx = attenSiMax;}
+  si5351.drive_strength(SI5351_CLK0, siDrive[idx]);
+}
+
+// Show PE4302 attenuation in dB, e.g. "APE  31.5"
 void dispAtten(byte halfDb){
   byte dB = halfDb/2;
   lc.setChar(0, 7, 'A', false);
-  for (byte i=3; i<7; i++) {lc.setRow(0,i,B00000000);}
+  lc.setChar(0, 6, 'P', false);
+  lc.setChar(0, 5, 'E', false);
+  lc.setRow(0,4,B00000000);
+  lc.setRow(0,3,B00000000);
   if (dB > 9) {lc.setDigit(0,2,dB/10,false);}
   else        {lc.setRow(0,2,B00000000);}
   lc.setDigit(0,1,dB%10,true);
   lc.setDigit(0,0,(halfDb%2)*5,false);
+}
+
+// Show Si5351 CLK0 drive current in mA, e.g. "ASi    8"
+void dispAttenSi(byte idx){
+  lc.setChar(0, 7, 'A', false);
+  lc.setChar(0, 6, '5', false);  // S
+  lc.setRow(0,5,B00010000);      // i
+  for (byte i=1; i<5; i++) {lc.setRow(0,i,B00000000);}
+  lc.setDigit(0,0,siDriveMa[idx],false);
 }
 
 void loop() {
@@ -235,7 +282,7 @@ void loop() {
                 if (freqx - stepx >0){
                    
                    freqx-=stepx;
-                   if  (freqx>250000000 ){
+                   if  (freqx>300000000 ){
                         freqx=1;
                         stepx=1000000;
                      }
@@ -247,7 +294,7 @@ void loop() {
                 }
             } else
             {
-               if (freqx +stepx <250000000){               
+               if (freqx +stepx <300000000){               
                    freqx+=stepx;
                } else 
                {
@@ -341,7 +388,20 @@ void loop() {
                          
       }
 
-      if (menu==4){                                   // Nastav Atten (0.5 dB krok)
+      if (menu==4){                                   // Nastav Atten S (Si5351 CLK0)
+            if (raster > superkrok) {
+               if (newPos < position){
+                  if (attenSi >0){attenSi--;}
+                } else
+                {
+                  if (attenSi <attenSiMax){attenSi++;}
+                }
+               raster=0;
+               sendAttenSi(attenSi);
+            }
+      }
+
+      if (menu==5){                                   // Nastav Atten P (PE4302, 0.5 dB krok)
             if (raster > superkrok) {
                if (newPos < position){
                   if (atten >0){atten--;}
@@ -416,7 +476,10 @@ void loop() {
                } 
               break;
            case 4: 
-              dispAtten(atten);  // utlm v dB
+              dispAttenSi(attenSi);  // Si5351 CLK0 v mA
+              break;
+           case 5: 
+              dispAtten(atten);  // PE4302 utlm v dB
               break;
    }    
 
@@ -450,6 +513,7 @@ void loop() {
             {
                if(now - savetimer > (timemSeconds*3000)) {  // RESET hold 3 sekundy                      
                EEPROM.writeLong(0,freqx);                   // SAVE last frequency in init EEPROM
+               EEPROM.writeLong(eeStepAddr,stepx);          // SAVE step
                    lc.clearDisplay(0);          //SAvE                
                   lc.setChar(0, 7, '5', false); //S
                   lc.setChar(0, 6, 'A', false); //A
@@ -545,15 +609,16 @@ void loop() {
          }
       }   
 
-     if (menu==4){                  //Display Atten  
+     if (menu==4 || menu==5){       //Display Atten S / Atten P
          superkrok=superkrokOrg;       // Band menu set it to 30
          raster=0;
          lc.clearDisplay(0);
-         lc.setChar(0, 6, 'A', false); // A
+         lc.setChar(0, 7, 'A', false); // A
+         lc.setRow(0,6,B00001111);     // t
          lc.setRow(0,5,B00001111);     // t
-         lc.setRow(0,4,B00001111);     // t
-         lc.setChar(0, 3, 'E', false); // E
-         lc.setRow(0,2,B00010101);     // n
+         lc.setChar(0, 4, 'E', false); // E
+         lc.setRow(0,3,B00010101);     // n
+         lc.setChar(0, 1, (menu==4) ? '5' : 'P', false); // S or P
          delay(1000);
          menutimer= millis();
          timeX=3000;
@@ -567,3 +632,11 @@ void loop() {
    }  //End Button: MENU
 }  
 //END 
+
+/* EEPROM MAP
+-----------------
+0 - 3 = Frequency
+-----------------
+4 -   = STEP
+-----------------
+*/
