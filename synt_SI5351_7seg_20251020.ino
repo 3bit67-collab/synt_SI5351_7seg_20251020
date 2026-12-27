@@ -1,6 +1,7 @@
 //#define ENCODER_DO_NOT_USE_INTERRUPTS
-// AtmelNano -synth generator + dispMAX7219 + encoder 20200317 - 20250914 PLL Miro. () 20/10/2025
-// pridane Bands, text menu na Disp, upravy.   
+// Atmel328-Nano module -synth generator + dispMAX7219 7 Seg tube + encoder [20200317 - 20251020] PLL. () 
+// Last update = 20261227
+// New text menu 
 #include <Encoder.h>
 #include <Wire.h>
 #include <Arduino.h>
@@ -9,33 +10,43 @@
 #include "LedControl.h"
 #include <EEPROMex.h>
 
-// v1.14
-const long verzia=115;
+// v1.16
+const long verzia=116;
 /*
- pin 12 is connected to the DataIn 
- pin 11 is connected to the CLK 
- pin 10 is connected to LOAD 
+ pin 12 is connected to the  DataIn 
+ pin 11 is connected to the  CLK 
+ pin 10 is connected to      LOAD 
  We have only a single MAX72XX.
-/////
+///
 */
-LedControl lc=LedControl(12,13,11,1);
-const boolean initEn=0;
-const int button1 = 6;
-const int button2 = 7;
+// Pins: DIN = 12, CLK = 13, CS = 11, Number of devices = 1
+LedControl lc=LedControl(12,13,11, 1); 
+
+
+const boolean initEn=0, debugEn=false;
+const int button1 = 6; // Enter
+const int button2 = 7; // Menu
+
+// PE4302 attenuator module, serial mode
+const byte attClkPin  = 5; // CLK
+const byte attDataPin = 8; // DATA
+const byte attLePin   = 9; // LE (latch)
+const byte attenMax   = 63; // 63 * 0.5 dB = 31.5 dB
 
 const byte superKrokMax=30; 
-const long bands[] = {1000000, 3750000, 7100000, 10000000, 14100000, 21350000, 27555000, 100000000, 145650000};
-const byte bandIdxMax=8; // 0-8 = {9}
+const long bands[] = {1000000, 3750000, 7100000, 10000000, 14100000, 21350000, 27555000, 100000000, 145650000, 200000000};
+const byte bandIdxMax=9; // 0-8 = {9}
 #define timemSeconds 1 //milisecunda
 //Konstanty 
 
-int timeX = 2000; 
+int timeX = 1200; // mS waiting time for Go-Home Freq-on-Display
 byte superkrok =7, superkrokOrg=7;// tunning speed krok 
 byte raster=0; //pocitadlo preladeny krokov enkodera kym inkremetuje freqx +1. (posuperkrok)  
 byte mode =4;
-byte maxmenu =3;// 0,1,2,
+byte maxmenu =4;// 0=Freq,1=Step,2=Speed,3=Band,4=Atten
 int buttonState = 0;
 byte menu = 0, bandIdx=2;
+byte atten=0; // attenuation in 0.5 dB steps (0-63 = 0-31.5 dB)
 //display digits 
 byte firstnum=0;
 byte secondnum=0;
@@ -50,7 +61,6 @@ Si5351 si5351;
 Encoder myEnc(2, 3);
 //2 - zlta, 3 - cervena
 
-
  long lastTrigger, xtimer2, menutimer = 0, resettimer=0, savetimer=0;
  long now = millis();
 boolean change=false , nonZeroMenu=false, menuTimerActive=false;
@@ -59,7 +69,7 @@ long stepx=1000; // nasobitel frekvencie
 
 long freqx =3756000; // default frekvencia
 unsigned long lastButtonPress = 0;
-const unsigned long debounceDelay = 50;  // 50ms debounce
+const unsigned long debounceDelay = 50;  // 50ms key debounce
 
 struct config_t{ // pre int32 eeprom variables
   int_fast32_t fx;
@@ -69,6 +79,12 @@ struct config_t{ // pre int32 eeprom variables
 void setup() {
   pinMode(button1, INPUT);
   pinMode(button2, INPUT);
+  pinMode(attClkPin, OUTPUT);
+  pinMode(attDataPin, OUTPUT);
+  pinMode(attLePin, OUTPUT);
+  digitalWrite(attClkPin, LOW);
+  digitalWrite(attLePin, LOW);
+  sendAtten(atten);
   
      //myLed.setIntensity(1);
   Serial.begin(115200);
@@ -81,7 +97,7 @@ void setup() {
   lc.setIntensity(0,1);
   /* and clear the display */
      
-  if (initEn==1){
+  if (initEn==1){ //Need to be EN manualy 
     // Inicializuj ram ak initEn =1 
       while (!eeprom_is_ready());
       EEPROM.writeLong(0,3756000);  
@@ -91,7 +107,7 @@ void setup() {
   freqx=EEPROM.readLong(0);
   lc.clearDisplay(0);
   send2disp(verzia); //verzia na display
-lc.setChar (0,1,'.',true); // Changes[/b]
+  lc.setChar (0,1,'.',true); // Changes[/b]
   Serial.print("v");
   Serial.println(verzia);
   //lc.setChar(0, 7, 'u', false);
@@ -129,24 +145,24 @@ lc.setChar (0,1,'.',true); // Changes[/b]
 void send2disp( long countnumber){ 
  if(countnumber<100000000){   
     eightnum = ((countnumber/10000000)%10);
-    sevennum = countnumber/1000000%10;
-    sixnum = countnumber/100000%10;
-    fivenum = countnumber/10000%10;
-    fournum = countnumber/1000%10;
-    thirdnum = countnumber/100%10;
-    secondnum = countnumber/10%10;
-    firstnum = countnumber%10;
+    sevennum =   countnumber/1000000%10;
+    sixnum =     countnumber/100000%10;
+    fivenum =    countnumber/10000%10;
+    fournum =    countnumber/1000%10;
+    thirdnum =   countnumber/100%10;
+    secondnum =  countnumber/10%10;
+    firstnum =   countnumber%10;
   }
   else
   {
     eightnum = ((countnumber/100000000)%10);
-    sevennum = countnumber/10000000%10;
-    sixnum = countnumber/1000000%10;
-    fivenum = countnumber/100000%10;
-    fournum = countnumber/10000%10;
-    thirdnum = countnumber/1000%10;
-    secondnum = countnumber/100%10;
-    firstnum = countnumber/10%10;
+    sevennum =   countnumber/10000000%10;
+    sixnum =     countnumber/1000000%10;
+    fivenum =    countnumber/100000%10;
+    fournum =    countnumber/10000%10;
+    thirdnum =   countnumber/1000%10;
+    secondnum =  countnumber/100%10;
+    firstnum =   countnumber/10%10;
   }
   
  if(countnumber<100000000){
@@ -183,6 +199,28 @@ si5351.set_freq(fqx*100ULL, 0ULL, SI5351_CLK0);    //set frekvenciu do PLL
 //si5351.set_freq(freqxULL, 0ULL, SI5351_CLK1);    //set frekvenciu do PLL
 }
 
+// Send attenuation to PE4302, halfDb = 0-63 in 0.5 dB steps.
+// Write only, there is no reply to wait for, so a missing module cannot block the program.
+void sendAtten(byte halfDb){
+  if (halfDb > attenMax) {halfDb = attenMax;}
+  digitalWrite(attLePin, LOW);
+  shiftOut(attDataPin, attClkPin, MSBFIRST, halfDb); // PE4302 keeps the last 6 bits
+  digitalWrite(attLePin, HIGH);                      // latch new value
+  delayMicroseconds(1);
+  digitalWrite(attLePin, LOW);
+}
+
+// Show attenuation in dB, e.g. "A    31.5"
+void dispAtten(byte halfDb){
+  byte dB = halfDb/2;
+  lc.setChar(0, 7, 'A', false);
+  for (byte i=3; i<7; i++) {lc.setRow(0,i,B00000000);}
+  if (dB > 9) {lc.setDigit(0,2,dB/10,false);}
+  else        {lc.setRow(0,2,B00000000);}
+  lc.setDigit(0,1,dB%10,true);
+  lc.setDigit(0,0,(halfDb%2)*5,false);
+}
+
 void loop() {
 
  //Serial.println(now); 
@@ -190,13 +228,11 @@ void loop() {
      
    if (newPos != position) { // shift posun enkodera  
     raster++;
-      if (menu==0){                       // #Ladenie FREKVENCIE. 
+    // handle what Menu to display based on menu value
+      if (menu==0){                // #Ladenie FREKVENCIE. 
          if (raster > superkrok) { //cakaj kym Raster naplni Superkrok 
-            if (newPos < position){ 
+            if (newPos < position) { 
                 if (freqx - stepx >0){
-                 // Serial.print("f - : ");
-                  //long xxx=freqx-stepx ;
-                  //Serial.println(xxx);  
                    
                    freqx-=stepx;
                    if  (freqx>250000000 ){
@@ -235,18 +271,20 @@ void loop() {
 
             //DEBUG
             if (raster == superkrok){
-            Serial.print("freq         : ");
-            Serial.println(freqx);  
-          /*  Serial.print("raster       : ");
-            Serial.println(raster);   
-            Serial.print("superkrok    : ");
-            Serial.println(superkrok); 
-           */ 
-                Serial.print("stepx        : ");
-            Serial.println(stepx); 
-            Serial.print("New Position : ");
-            Serial.println(newPos); 
-           Serial.println("===============");                                    
+             if (debugEn==true){  
+               Serial.print("freq         : ");
+               Serial.println(freqx);  
+            /* Serial.print("raster       : ");
+               Serial.println(raster);   
+               Serial.print("superkrok    : ");
+               Serial.println(superkrok); 
+            */ 
+                  Serial.print("stepx        : ");
+               Serial.println(stepx); 
+               Serial.print("New Position : ");
+               Serial.println(newPos); 
+               Serial.println("===============");                                    
+             }
           }//END DEBUG 
          }
       }
@@ -294,12 +332,26 @@ void loop() {
                   if (bandIdx <bandIdxMax){bandIdx++;}
                 }
             raster=0;  
-           
-            Serial.print("superkrok  :") ;
-            Serial.println(superkrok); 
+            if (debugEn==true){             
+               Serial.print("superkrok  :") ;
+               Serial.println(superkrok); 
+            }
            //  menutimer=millis();     
             }
                          
+      }
+
+      if (menu==4){                                   // Nastav Atten (0.5 dB krok)
+            if (raster > superkrok) {
+               if (newPos < position){
+                  if (atten >0){atten--;}
+                } else
+                {
+                  if (atten <attenMax){atten++;}
+                }
+               raster=0;
+               sendAtten(atten);
+            }
       }
 
       position=newPos;  
@@ -312,18 +364,19 @@ void loop() {
    if (menuTimerActive==true){
       Serial.println("menuTimerActive = true ");
       if(now - menutimer > (timemSeconds*timeX)) {     
-         Serial.print("now : ");
-         Serial.println(now); 
-         Serial.print("timer : ");
-         Serial.println(menutimer); 
-         Serial.print("timeX : ");
-         Serial.println(timeX); 
-         Serial.print("time ms x : ");
-         Serial.println(timemSeconds); 
-         
-         Serial.print("now-timer = ");
-         Serial.println(now-menutimer); 
-
+        if (debugEn==true){  
+            Serial.print("now : ");
+            Serial.println(now); 
+            Serial.print("timer : ");
+            Serial.println(menutimer); 
+            Serial.print("timeX : ");
+            Serial.println(timeX); 
+            Serial.print("time ms x : ");
+            Serial.println(timemSeconds); 
+            
+            Serial.print("now-timer = ");
+            Serial.println(now-menutimer); 
+        }
 
          menutimer=millis(); 
          menu=0;
@@ -357,10 +410,14 @@ void loop() {
            case 3: 
             freqx=(bands[bandIdx]);
              send2disp(freqx);   // bands ladenia
-             Serial.print("band         : ");
-             Serial.println(freqx);              
+               if (debugEn==true){  
+                  Serial.print("band         : ");
+                  Serial.println(freqx);              
+               } 
               break;
-
+           case 4: 
+              dispAtten(atten);  // utlm v dB
+              break;
    }    
 
    //Obsluz Tlacidla a timere
@@ -392,7 +449,7 @@ void loop() {
             }else 
             {
                if(now - savetimer > (timemSeconds*3000)) {  // RESET hold 3 sekundy                      
-               EEPROM.writeLong(0,freqx);
+               EEPROM.writeLong(0,freqx);                   // SAVE last frequency in init EEPROM
                    lc.clearDisplay(0);          //SAvE                
                   lc.setChar(0, 7, '5', false); //S
                   lc.setChar(0, 6, 'A', false); //A
@@ -483,17 +540,30 @@ void loop() {
             menutimer= millis();
             freqx=bands[bandIdx]; 
             send2disp(freqx);     
-            timeX=5000;  
+            timeX=3000;  
             superkrok=30;     
          }
       }   
 
-      //now = millis();
-      //menutimer= millis();  // reset menu timer
+     if (menu==4){                  //Display Atten  
+         superkrok=superkrokOrg;       // Band menu set it to 30
+         raster=0;
+         lc.clearDisplay(0);
+         lc.setChar(0, 6, 'A', false); // A
+         lc.setRow(0,5,B00001111);     // t
+         lc.setRow(0,4,B00001111);     // t
+         lc.setChar(0, 3, 'E', false); // E
+         lc.setRow(0,2,B00010101);     // n
+         delay(1000);
+         menutimer= millis();
+         timeX=3000;
+      }
+
+
       lastButtonPress = millis();
     }    
     if (menu > maxmenu) {menu=0;}  
              
    }  //End Button: MENU
 }  
-//konec
+//END 
